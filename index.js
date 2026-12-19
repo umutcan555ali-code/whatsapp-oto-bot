@@ -9,7 +9,7 @@ const SANIYE = 25;                         // Kaç saniyede bir mesaj atılsın?
 
 const MESAJLAR = `
 İNATLAŞIN VELETLER XD
-SUSTURAN 0 ❤
+SİSTEMLER KURULDU VDSLER HAZIRLANDI ASLA AMA ASLA SUSMAYACAĞIM KÖPEK GİBİ SUSACAKSINIZ EZİK WASTO TOP U 1NATLAŞ XD
 `;
 // ---------------------------------
 
