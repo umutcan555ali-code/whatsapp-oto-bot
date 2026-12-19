@@ -5,64 +5,11 @@ const express = require("express");
 // --- AYARLARINIZI BURAYA YAZIN ---
 const KENDI_NUMARAN = "38267522686";       // Başında + veya 0 olmadan ülke koduyla numaranız (TR için 905..., Vietnam için 84...)
 const GRUP_ADI = "TÜREME AVLAMA"; // Mesaj atılacak WhatsApp grubunun birebir adı
-const SANIYE = 4;                         // Kaç saniyede bir mesaj atılsın? (Ban yememek için en az 30)
+const SANIYE = 25;                         // Kaç saniyede bir mesaj atılsın? (Ban yememek için en az 30)
 
 const MESAJLAR = `
-ANAN 1N
-AM 1NA
-ÇAKACAĞ1M
-ANAN1N
-GÖTÜNE
-YARRAĞIMI
-GÖTÜNE
-PARMAĞ1M1
-SOKACAĞ1M
-ANAN1
-DEL1K
-DEŞ1K
-EDECEĞ1M
-ANAN1N
-AM1NA
-MİCROPHONE
-SOKACAĞ1M
-O
-ANAN1N
-AM1NA
-ASMA
-KİLİT
-ASACAĞ1M
-O
-ANAN1
-SİKİMDE
-GEÇİRECEĞİM
-O
-ANAN1N
-AM1NA
-DUBEL
-ÇAKACAĞ1M
-SEN1N
-O
-ANAN1N
-AM1NA
-TEKME
-ATACAĞ1M
-SEN1N
-O
-ANAN1N
-GÖZÜNÜ
-PÖRTLETECEĞİM
-SEN1N
-O
-ANAN1N
-AM1NA
-VURUCAĞ1M
-SEN1N
-O
-ANAN1
-SİKE
-SİKE
-MAL
-EDECEĞİM
+İNATLAŞIN VELETLER XD
+SUSTURAN 0 ❤
 `;
 // ---------------------------------
 
