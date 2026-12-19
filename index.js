@@ -7,12 +7,12 @@ const {
 } = require("@whiskeysockets/baileys");
 const pino = require("pino");
 const express = require("express");
+const QRCode = require("qrcode");
 const fs = require("fs");
 
 // --- AYARLARINIZI BURAYA YAZIN ---
-const KENDI_NUMARAN = "38267522686"; // Başında + veya 0 olmadan ülke koduyla yazın
-const GRUP_ADI = "TÜREME AVLAMA";  // Mesaj atılacak WhatsApp grubunun tam adı
-const SANIYE = 25;                   // Kaç saniyede bir mesaj atılacağı
+const GRUP_ADI = "TÜREME AVLAMA"; // Mesaj atılacak WhatsApp grubunun tam adı
+const SANIYE = 25;                  // Kaç saniyede bir mesaj atılacağı
 
 const MESAJLAR = [
   "KİMSE."
@@ -21,7 +21,8 @@ const MESAJLAR = [
 
 const app = express();
 const port = process.env.PORT || 10000;
-let durumBilgisi = "Bot başlatılıyor, lütfen 5-10 saniye bekleyin...";
+let durumBilgisi = "QR kod hazırlanıyor, lütfen bekleyin...";
+let qrResimUrl = "";
 let mesajSayaci = 0;
 let mesajDongusu = null;
 
@@ -31,12 +32,13 @@ app.get("/", (req, res) => {
       <head>
         <meta charset="utf-8">
         <meta http-equiv="refresh" content="5">
-        <title>WhatsApp Bot Durumu</title>
+        <title>WhatsApp Bot QR</title>
       </head>
-      <body style="font-family: sans-serif; padding: 20px;">
+      <body style="font-family: sans-serif; text-align: center; padding: 30px;">
         <h1>WhatsApp Grup Botu</h1>
         <p style="font-size: 18px;"><b>Durum:</b> ${durumBilgisi}</p>
-        <small>Sayfa her 5 saniyede bir otomatik yenilenir.</small>
+        ${qrResimUrl ? `<img src="${qrResimUrl}" style="width: 280px; height: 280px; border: 2px solid #ccc; padding: 10px;" />` : ""}
+        <p><small>Sayfa her 5 saniyede bir otomatik yenilenir.</small></p>
       </body>
     </html>
   `);
@@ -53,36 +55,21 @@ async function botuBaslat() {
     logger: pino({ level: "silent" }),
     printQRInTerminal: false,
     auth: state,
-    browser: Browsers.ubuntu("Chrome"), // WhatsApp'ın kodu reddetmesini önleyen standart tarayıcı tanımı
-    connectTimeoutMs: 60000,
-    defaultQueryTimeoutMs: 0,
-    keepAliveIntervalMs: 10000
+    browser: Browsers.ubuntu("Chrome")
   });
 
   sock.ev.on("creds.update", saveCreds);
 
-  // Eşleştirme kodu sadece kayıtlı oturum yoksa ve bağlantı hazır olduğunda 1 kez istenir
-  if (!sock.authState.creds.registered) {
-    setTimeout(async () => {
-      try {
-        const temizNumara = KENDI_NUMARAN.replace(/[^0-9]/g, "");
-        const kod = await sock.requestPairingCode(temizNumara);
-        const formatliKod = kod?.match(/.{1,4}/g)?.join("-") || kod;
-        durumBilgisi = `Eşleştirme Kodunuz: <span style="color: green; font-size: 24px;">${formatliKod}</span> (Hemen WhatsApp'a girin)`;
-        console.log("========================================");
-        console.log("YENİ EŞLEŞTİRME KODU:", formatliKod);
-        console.log("========================================");
-      } catch (err) {
-        durumBilgisi = "Kod alınamadı, yeniden deneniyor: " + err.message;
-        console.error("Eşleştirme kodu hatası:", err);
-      }
-    }, 4000);
-  }
-
   sock.ev.on("connection.update", async (update) => {
-    const { connection, lastDisconnect } = update;
+    const { connection, lastDisconnect, qr } = update;
+
+    if (qr) {
+      qrResimUrl = await QRCode.toDataURL(qr);
+      durumBilgisi = "Aşağıdaki QR Kodu WhatsApp'tan okutun:";
+    }
 
     if (connection === "open") {
+      qrResimUrl = "";
       durumBilgisi = "WhatsApp'a başarıyla bağlanıldı! Bot aktif.";
       console.log("WhatsApp bağlantısı başarılı!");
 
@@ -114,14 +101,11 @@ async function botuBaslat() {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
       const tekrarBaglan = statusCode !== DisconnectReason.loggedOut;
 
-      console.log("Bağlantı kapandı. Kod:", statusCode, "Tekrar bağlanılacak mı:", tekrarBaglan);
-
       if (!tekrarBaglan) {
-        // Çıkış yapıldıysa eski oturum dosyalarını temizleyip sıfırdan kod üretir
         fs.rmSync("auth_info", { recursive: true, force: true });
-        durumBilgisi = "Oturum kapatıldı, yeni kod için yeniden başlatılıyor...";
+        durumBilgisi = "Oturum kapatıldı, yeni QR kod hazırlanıyor...";
       } else {
-        durumBilgisi = "Bağlantı koptu, 5 saniye içinde yeniden bağlanılıyor...";
+        durumBilgisi = "Bağlantı koptu, yeniden bağlanılıyor...";
       }
 
       setTimeout(botuBaslat, 5000);
