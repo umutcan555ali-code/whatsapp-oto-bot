@@ -1,116 +1,134 @@
 const {
-  default: makeWASocket,
-  useMultiFileAuthState,
-  fetchLatestBaileysVersion,
-  Browsers,
-  DisconnectReason
+    default: makeWASocket,
+    useMultiFileAuthState,
+    delay,
+    DisconnectReason,
+    fetchLatestBaileysVersion
 } = require("@whiskeysockets/baileys");
 const pino = require("pino");
 const express = require("express");
-const QRCode = require("qrcode");
-const fs = require("fs");
 
 // --- AYARLARINIZI BURAYA YAZIN ---
-const GRUP_ADI = "TÜREME AVLAMA"; // Mesaj atılacak WhatsApp grubunun tam adı
-const SANIYE = 25;                  // Kaç saniyede bir mesaj atılacağı
+const KENDI_NUMARAN = "38267522686"; // Başında + olmadan kendi numaranız
+const GRUP_ADI = "TÜREME AVLAMA";    // Mesaj atılacak WhatsApp grubunun birebir adı
+const SANIYE = 30;                   // Kaç saniyede bir mesaj atılsın?
 
-const MESAJLAR = [
-  "KİMSE."
-];
-// --------------------------------
+const MESAJLAR = `
+İNATLAŞIN BAKALIM DÜZENBAZ VELETLER.
+`;
+// ---------------------------------
 
 const app = express();
 const port = process.env.PORT || 10000;
-let durumBilgisi = "QR kod hazırlanıyor, lütfen bekleyin...";
-let qrResimUrl = "";
-let mesajSayaci = 0;
-let mesajDongusu = null;
+let durumBilgisi = "Hazırlanıyor... Sayfayı 5 saniye sonra yenileyin.";
+let mesajDongusu = null; // Eski zamanlayıcıları kontrol etmek için değişken
 
 app.get("/", (req, res) => {
-  res.send(`
-    <html>
-      <head>
-        <meta charset="utf-8">
-        <meta http-equiv="refresh" content="5">
-        <title>WhatsApp Bot QR</title>
-      </head>
-      <body style="font-family: sans-serif; text-align: center; padding: 30px;">
-        <h1>WhatsApp Grup Botu</h1>
-        <p style="font-size: 18px;"><b>Durum:</b> ${durumBilgisi}</p>
-        ${qrResimUrl ? `<img src="${qrResimUrl}" style="width: 280px; height: 280px; border: 2px solid #ccc; padding: 10px;" />` : ""}
-        <p><small>Sayfa her 5 saniyede bir otomatik yenilenir.</small></p>
-      </body>
-    </html>
-  `);
+    res.send(`<h1>WhatsApp Grup Botu</h1><p>Durum: <b>${durumBilgisi}</b></p><p>Son Kontrol: ${new Date().toLocaleTimeString('tr-TR')}</p>`);
 });
 
 app.listen(port, () => console.log("Sunucu aktif: " + port));
 
 async function botuBaslat() {
-  const { state, saveCreds } = await useMultiFileAuthState("auth_info");
-  const { version } = await fetchLatestBaileysVersion();
-
-  const sock = makeWASocket({
-    version,
-    logger: pino({ level: "silent" }),
-    printQRInTerminal: false,
-    auth: state,
-    browser: Browsers.ubuntu("Chrome")
-  });
-
-  sock.ev.on("creds.update", saveCreds);
-
-  sock.ev.on("connection.update", async (update) => {
-    const { connection, lastDisconnect, qr } = update;
-
-    if (qr) {
-      qrResimUrl = await QRCode.toDataURL(qr);
-      durumBilgisi = "Aşağıdaki QR Kodu WhatsApp'tan okutun:";
+    // Önceki bağlantıdan kalan bir döngü varsa mutlaka temizle
+    if (mesajDongusu) {
+        clearInterval(mesajDongusu);
+        mesajDongusu = null;
     }
 
-    if (connection === "open") {
-      qrResimUrl = "";
-      durumBilgisi = "WhatsApp'a başarıyla bağlanıldı! Bot aktif.";
-      console.log("WhatsApp bağlantısı başarılı!");
+    const { state, saveCreds } = await useMultiFileAuthState("oturum_dosyasi");
+    const { version } = await fetchLatestBaileysVersion();
 
-      if (mesajDongusu) clearInterval(mesajDongusu);
+    const sock = makeWASocket({
+        version,
+        auth: state,
+        printQRInTerminal: false,
+        logger: pino({ level: "silent" }),
+        browser: ["Ubuntu", "Chrome", "20.0.04"],
+        keepAliveIntervalMs: 10000, // Bağlantıyı sürekli canlı tutar
+        connectTimeoutMs: 60000
+    });
 
-      mesajDongusu = setInterval(async () => {
+    if (!sock.authState.creds.registered) {
+        await delay(3000);
         try {
-          const gruplar = await sock.groupFetchAllParticipating();
-          const hedefGrup = Object.values(gruplar).find(
-            (g) => g.subject.trim() === GRUP_ADI.trim()
-          );
-
-          if (hedefGrup) {
-            const gonderilecekMesaj = MESAJLAR[mesajSayaci % MESAJLAR.length];
-            await sock.sendMessage(hedefGrup.id, { text: gonderilecekMesaj });
-            mesajSayaci++;
-            durumBilgisi = `Aktif - "${GRUP_ADI}" grubuna ${mesajSayaci} mesaj gönderildi.`;
-          } else {
-            durumBilgisi = `Bağlı, ancak "${GRUP_ADI}" isimli grup bulunamadı.`;
-          }
-        } catch (e) {
-          console.error("Mesaj gönderme hatası:", e);
+            const kod = await sock.requestPairingCode(KENDI_NUMARAN);
+            durumBilgisi = "WHATSAPP ESLESTIRME KODUNUZ: " + kod;
+            console.log("WHATSAPP ESLESTIRME KODUNUZ: " + kod);
+        } catch (err) {
+            durumBilgisi = "Kod alma hatası: " + err.message;
         }
-      }, SANIYE * 1000);
     }
 
-    if (connection === "close") {
-      if (mesajDongusu) clearInterval(mesajDongusu);
-      const statusCode = lastDisconnect?.error?.output?.statusCode;
-      const tekrarBaglan = statusCode !== DisconnectReason.loggedOut;
+    sock.ev.on("creds.update", saveCreds);
 
-      if (!tekrarBaglan) {
-        fs.rmSync("auth_info", { recursive: true, force: true });
-        durumBilgisi = "Oturum kapatıldı, yeni QR kod hazırlanıyor...";
-      } else {
-        durumBilgisi = "Bağlantı koptu, yeniden bağlanılıyor...";
-      }
+    sock.ev.on("connection.update", async (update) => {
+        const { connection, lastDisconnect } = update;
 
-      setTimeout(botuBaslat, 5000);
-    }
-  });
+        if (connection === "open") {
+            console.log("WhatsApp bağlandı! Grup aranıyor...");
+
+            try {
+                const gruplar = await sock.groupFetchAllParticipating();
+                const hedefGrup = Object.values(gruplar).find(g => g.subject.trim() === GRUP_ADI.trim());
+
+                if (!hedefGrup) {
+                    durumBilgisi = `HATA: "${GRUP_ADI}" isimli grup bulunamadı! Grup adını kontrol edin.`;
+                    console.log(durumBilgisi);
+                    return;
+                }
+
+                durumBilgisi = `BAĞLANDI! "${hedefGrup.subject}" grubuna ${SANIYE} saniyede bir mesaj atılıyor.`;
+                const satirlar = MESAJLAR.trim().split("\n").map(s => s.trim()).filter(s => s.length > 0);
+                let sira = 0;
+
+                // Yeni döngüyü başlatmadan önce tekrar güvenlik kontrolü
+                if (mesajDongusu) clearInterval(mesajDongusu);
+
+                mesajDongusu = setInterval(async () => {
+                    if (satirlar.length > 0) {
+                        const mesaj = satirlar[sira % satirlar.length];
+                        sira++;
+                        try {
+                            await sock.sendMessage(hedefGrup.id, { text: mesaj });
+                            console.log("Gruba gönderildi:", mesaj);
+                        } catch (e) {
+                            console.log("Gönderim hatası:", e.message);
+                        }
+                    }
+                }, SANIYE * 1000);
+
+            } catch (err) {
+                console.log("Grup çekme hatası:", err.message);
+            }
+        }
+
+        if (connection === "close") {
+            // Bağlantı koptuğunda mesaj atmayı hemen durdur
+            if (mesajDongusu) {
+                clearInterval(mesajDongusu);
+                mesajDongusu = null;
+            }
+
+            const hataKodu = lastDisconnect?.error?.output?.statusCode;
+            const tekrarBaglan = hataKodu !== DisconnectReason.loggedOut;
+
+            durumBilgisi = `Bağlantı koptu (Kod: ${hataKodu}). Yeniden bağlanılıyor...`;
+            console.log(durumBilgisi);
+
+            if (tekrarBaglan) {
+                // Hemen değil, 5 saniye bekleyip temiz bir şekilde bağlan
+                setTimeout(() => botuBaslat(), 5000);
+            } else {
+                durumBilgisi = "Oturum kapatıldı. Render'ı yeniden başlatıp yeni kod alın.";
+                process.exit(1);
+            }
+        }
+    });
 }
+
+// Beklenmeyen hatalarda botun tamamen çökmesini engelle
+process.on("uncaughtException", (err) => console.error("Yakalanmayan Hata:", err.message));
+process.on("unhandledRejection", (err) => console.error("İşlenmeyen Reddetme:", err.message));
 
 botuBaslat();
