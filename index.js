@@ -5,7 +5,6 @@ const {
   Browsers,
   DisconnectReason
 } = require("@whiskeysockets/baileys");
-const { MongoClient } = require("mongodb");
 const pino = require("pino");
 const express = require("express");
 const QRCode = require("qrcode");
@@ -19,12 +18,6 @@ app.use(express.json());
 const port = process.env.PORT || 10000;
 
 let sock = null;
-let dbClient = null;
-let sessionCol = null;
-let ayarCol = null;
-let ilkAcilisYuklendi = false;
-let kayitTimer = null;
-
 let baglantiDurumu = "BAŞLATILIYOR";
 let mesajDurumu = "DURDURULDU";
 let isimDurumu = "DURDURULDU";
@@ -66,86 +59,6 @@ function klasorTemizle() {
       fs.unlinkSync(path.join("auth_info", dosya));
     } catch (e) {}
   }
-}
-
-async function mongoBaglan() {
-  if (dbClient) return;
-  if (!process.env.MONGO_URI) {
-    logEkle("BİLGİ: MONGO_URI yok, yerel oturum modu aktif.");
-    return;
-  }
-  try {
-    dbClient = new MongoClient(process.env.MONGO_URI);
-    await dbClient.connect();
-    const db = dbClient.db("sorunsuz_wa");
-    sessionCol = db.collection("session");
-    ayarCol = db.collection("ayarlar");
-
-    const dbAyar = await ayarCol.findOne({ _id: "genel" });
-    if (dbAyar && dbAyar.veri) {
-      kayitliAyarlar = { ...kayitliAyarlar, ...dbAyar.veri };
-    }
-  } catch (e) {
-    logEkle("MongoDB uyarısı: " + e.message);
-  }
-}
-
-async function ayarlariKaydet() {
-  if (!ayarCol) return;
-  try {
-    await ayarCol.updateOne(
-      { _id: "genel" },
-      { $set: { veri: kayitliAyarlar } },
-      { upsert: true }
-    );
-  } catch (e) {}
-}
-
-// Sadece sunucu ilk açıldığında MongoDB'den dosyaları çeker
-async function oturumuIlkYukle() {
-  if (!fs.existsSync("auth_info")) fs.mkdirSync("auth_info", { recursive: true });
-  if (!sessionCol || ilkAcilisYuklendi) return;
-  ilkAcilisYuklendi = true;
-
-  try {
-    const kayitlar = await sessionCol.find({}).toArray();
-    for (const kayit of kayitlar) {
-      if (kayit._id && !kayit._id.endsWith(".tmp") && kayit.data) {
-        fs.writeFileSync(path.join("auth_info", kayit._id), kayit.data);
-      }
-    }
-    if (kayitlar.length > 0) {
-      logEkle(`MongoDB'den ${kayitlar.length} oturum dosyası yüklendi.`);
-    }
-  } catch (e) {
-    logEkle("Oturum yükleme hatası: " + e.message);
-  }
-}
-
-// Dosya yazma bittikten 2 saniye sonra güvenli şekilde MongoDB'ye yedekler
-function oturumuGuvenliKaydet() {
-  if (!sessionCol) return;
-  clearTimeout(kayitTimer);
-  kayitTimer = setTimeout(async () => {
-    if (!fs.existsSync("auth_info")) return;
-    const dosyalar = fs.readdirSync("auth_info");
-    for (const dosya of dosyalar) {
-      if (dosya.endsWith(".tmp")) continue;
-      const dosyaYolu = path.join("auth_info", dosya);
-      try {
-        if (fs.existsSync(dosyaYolu)) {
-          const icerik = fs.readFileSync(dosyaYolu, "utf8");
-          if (icerik && icerik.length > 2) {
-            await sessionCol.updateOne(
-              { _id: dosya },
-              { $set: { data: icerik } },
-              { upsert: true }
-            );
-          }
-        }
-      } catch (e) {}
-    }
-  }, 2000);
 }
 
 function mesajDongusunuCalistir() {
@@ -228,9 +141,8 @@ function isimDongusunuCalistir() {
 
 async function botuBaslat() {
   try {
-    await mongoBaglan();
     baglantiDurumu = "HAZIRLANIYOR";
-    await oturumuIlkYukle();
+    if (!fs.existsSync("auth_info")) fs.mkdirSync("auth_info", { recursive: true });
 
     const { state, saveCreds } = await useMultiFileAuthState("auth_info");
     const { version } = await fetchLatestBaileysVersion();
@@ -252,7 +164,6 @@ async function botuBaslat() {
       try {
         if (!fs.existsSync("auth_info")) fs.mkdirSync("auth_info", { recursive: true });
         await saveCreds();
-        oturumuGuvenliKaydet();
       } catch (e) {}
     });
 
@@ -267,7 +178,6 @@ async function botuBaslat() {
         baglantiDurumu = "BAĞLI";
         pairingCodeStr = "";
         qrResimUrl = "";
-        oturumuGuvenliKaydet();
         logEkle("WhatsApp bağlandı!");
 
         setTimeout(() => {
@@ -294,7 +204,6 @@ async function botuBaslat() {
         if (cikisYapildi) {
           logEkle("Hesaptan çıkış yapıldı. Yeni QR okutun.");
           klasorTemizle();
-          if (sessionCol) await sessionCol.deleteMany({});
           pairingCodeStr = "";
           qrResimUrl = "";
         }
@@ -329,7 +238,7 @@ app.get("/api/durum", (req, res) => {
   });
 });
 
-app.post("/api/taslak-kaydet", async (req, res) => {
+app.post("/api/taslak-kaydet", (req, res) => {
   kayitliAyarlar = {
     ...kayitliAyarlar,
     hedefler: req.body.hedefler ?? kayitliAyarlar.hedefler,
@@ -340,7 +249,6 @@ app.post("/api/taslak-kaydet", async (req, res) => {
     grupIsimleri: req.body.grupIsimleri ?? kayitliAyarlar.grupIsimleri,
     isimHiz: req.body.isimHiz ?? kayitliAyarlar.isimHiz
   };
-  await ayarlariKaydet();
   res.json({ ok: true });
 });
 
@@ -382,7 +290,7 @@ app.post("/api/gruplari-cek", async (req, res) => {
   }
 });
 
-app.post("/api/mesaj-baslat", async (req, res) => {
+app.post("/api/mesaj-baslat", (req, res) => {
   if (baglantiDurumu !== "BAĞLI" || !sock) {
     return res.status(400).json({ hata: "WhatsApp bağlı değil!" });
   }
@@ -399,21 +307,19 @@ app.post("/api/mesaj-baslat", async (req, res) => {
     return res.status(400).json({ hata: "Hedef ve mesaj alanı boş bırakılamaz!" });
   }
 
-  await ayarlariKaydet();
   logEkle(`Mesaj botu başlatıldı (${kayitliAyarlar.hiz}sn).`);
   res.json({ ok: true });
 });
 
-app.post("/api/mesaj-durdur", async (req, res) => {
+app.post("/api/mesaj-durdur", (req, res) => {
   if (mesajDongusu) clearInterval(mesajDongusu);
   mesajDurumu = "DURDURULDU";
   kayitliAyarlar.mesajAktif = false;
-  await ayarlariKaydet();
   logEkle("Mesaj gönderimi durduruldu.");
   res.json({ ok: true });
 });
 
-app.post("/api/isim-baslat", async (req, res) => {
+app.post("/api/isim-baslat", (req, res) => {
   if (baglantiDurumu !== "BAĞLI" || !sock) {
     return res.status(400).json({ hata: "WhatsApp bağlı değil!" });
   }
@@ -428,21 +334,19 @@ app.post("/api/isim-baslat", async (req, res) => {
     return res.status(400).json({ hata: "En az bir @g.us grup ID'si ve grup ismi girin!" });
   }
 
-  await ayarlariKaydet();
   logEkle(`Grup adı değiştirici başlatıldı (${kayitliAyarlar.isimHiz}sn).`);
   res.json({ ok: true });
 });
 
-app.post("/api/isim-durdur", async (req, res) => {
+app.post("/api/isim-durdur", (req, res) => {
   if (isimDongusu) clearInterval(isimDongusu);
   isimDurumu = "DURDURULDU";
   kayitliAyarlar.isimAktif = false;
-  await ayarlariKaydet();
   logEkle("Grup adı değiştirici durduruldu.");
   res.json({ ok: true });
 });
 
-app.post("/api/sil", async (req, res) => {
+app.post("/api/sil", (req, res) => {
   try {
     if (mesajDongusu) clearInterval(mesajDongusu);
     if (isimDongusu) clearInterval(isimDongusu);
@@ -450,13 +354,11 @@ app.post("/api/sil", async (req, res) => {
     isimDurumu = "DURDURULDU";
     kayitliAyarlar.mesajAktif = false;
     kayitliAyarlar.isimAktif = false;
-    await ayarlariKaydet();
 
     if (sock) {
       try { sock.end(undefined); } catch (e) {}
     }
     klasorTemizle();
-    if (sessionCol) await sessionCol.deleteMany({});
     pairingCodeStr = "";
     qrResimUrl = "";
     grupListesi = [];
