@@ -57,7 +57,7 @@ function klasorTemizle() {
 function mesajDongusunuCalistir() {
   const hedefler = kayitliAyarlar.hedefler.split(",").map(x => x.trim()).filter(Boolean)
     .map(x => x.includes("@") ? x : `${x.replace(/\D/g, "")}@s.whatsapp.net`);
-  const havuz = kayitliAyarlar.mesajlar.split(/\n/).map(x => x.trim()).filter(Boolean);
+  const havuz = kayitliAyarlar.mesajlar.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   if (!hedefler.length || !havuz.length) return false;
 
   if (mesajDongusu) clearInterval(mesajDongusu);
@@ -83,7 +83,7 @@ function mesajDongusunuCalistir() {
 
 function isimDongusunuCalistir() {
   const gruplar = kayitliAyarlar.hedefler.split(",").map(x => x.trim()).filter(x => x.endsWith("@g.us"));
-  const isimler = kayitliAyarlar.grupIsimleri.split(/\n/).map(x => x.trim()).filter(Boolean);
+  const isimler = kayitliAyarlar.grupIsimleri.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   if (!gruplar.length || !isimler.length) return false;
 
   if (isimDongusu) clearInterval(isimDongusu);
@@ -244,8 +244,7 @@ app.post("/api/sil", (req, res) => {
   res.json({ ok: true });
 });
 
-app.get("/", (req, res) => {
-  res.send(`<!DOCTYPE html>
+const htmlSayfa = `<!DOCTYPE html>
 <html lang="tr">
 <head>
   <meta charset="UTF-8">
@@ -346,142 +345,160 @@ app.get("/", (req, res) => {
     let doldu = false;
     let timer = null;
 
-    (function() {
-      try {
-        const y = JSON.parse(localStorage.getItem('wa_sorunsuz')) || {};
-        if (y.hedefler) document.getElementById('hedefInput').value = y.hedefler;
-        if (y.etiket) document.getElementById('etiketInput').value = y.etiket;
-        if (y.hiz) document.getElementById('hizInput').value = y.hiz;
-        if (y.mod) document.getElementById('modInput').value = y.mod;
-        if (y.mesajlar) document.getElementById('mesajInput').value = y.mesajlar;
-        if (y.grupIsimleri) document.getElementById('isimInput').value = y.grupIsimleri;
-        if (y.isimHiz) document.getElementById('isimHizInput').value = y.isimHiz;
-      } catch (e) {}
-    })();
+    try {
+      const y = JSON.parse(localStorage.getItem("wa_sorunsuz")) || {};
+      if (y.hedefler) document.getElementById("hedefInput").value = y.hedefler;
+      if (y.etiket) document.getElementById("etiketInput").value = y.etiket;
+      if (y.hiz) document.getElementById("hizInput").value = y.hiz;
+      if (y.mod) document.getElementById("modInput").value = y.mod;
+      if (y.mesajlar) document.getElementById("mesajInput").value = y.mesajlar;
+      if (y.grupIsimleri) document.getElementById("isimInput").value = y.grupIsimleri;
+      if (y.isimHiz) document.getElementById("isimHizInput").value = y.isimHiz;
+    } catch (e) {}
 
     function anlikKaydet() {
       const v = {
-        hedefler: document.getElementById('hedefInput').value,
-        etiket: document.getElementById('etiketInput').value,
-        hiz: document.getElementById('hizInput').value,
-        mod: document.getElementById('modInput').value,
-        mesajlar: document.getElementById('mesajInput').value,
-        grupIsimleri: document.getElementById('isimInput').value,
-        isimHiz: document.getElementById('isimHizInput').value
+        hedefler: document.getElementById("hedefInput").value,
+        etiket: document.getElementById("etiketInput").value,
+        hiz: document.getElementById("hizInput").value,
+        mod: document.getElementById("modInput").value,
+        mesajlar: document.getElementById("mesajInput").value,
+        grupIsimleri: document.getElementById("isimInput").value,
+        isimHiz: document.getElementById("isimHizInput").value
       };
-      localStorage.setItem('wa_sorunsuz', JSON.stringify(v));
+      localStorage.setItem("wa_sorunsuz", JSON.stringify(v));
       clearTimeout(timer);
-      timer = setTimeout(() => {
-        fetch('/api/taslak-kaydet', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(v) }).catch(()=>{});
+      timer = setTimeout(function() {
+        fetch("/api/taslak-kaydet", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(v) }).catch(function(){});
       }, 800);
     }
 
     async function guncelle() {
       try {
-        const res = await fetch('/api/durum');
+        const res = await fetch("/api/durum");
         const d = await res.json();
         if (d.kayitliAyarlar && !doldu) {
           doldu = true;
-          const y = JSON.parse(localStorage.getItem('wa_sorunsuz') || '{}');
-          document.getElementById('hedefInput').value = d.kayitliAyarlar.hedefler || y.hedefler || '';
-          document.getElementById('etiketInput').value = d.kayitliAyarlar.etiket || y.etiket || '';
-          document.getElementById('hizInput').value = d.kayitliAyarlar.hiz || y.hiz || 12;
-          document.getElementById('modInput').value = d.kayitliAyarlar.mod || y.mod || 'sirali';
-          document.getElementById('mesajInput').value = d.kayitliAyarlar.mesajlar || y.mesajlar || '';
-          document.getElementById('isimInput').value = d.kayitliAyarlar.grupIsimleri || y.grupIsimleri || '';
-          document.getElementById('isimHizInput').value = d.kayitliAyarlar.isimHiz || y.isimHiz || 30;
+          const y = JSON.parse(localStorage.getItem("wa_sorunsuz") || "{}");
+          document.getElementById("hedefInput").value = d.kayitliAyarlar.hedefler || y.hedefler || "";
+          document.getElementById("etiketInput").value = d.kayitliAyarlar.etiket || y.etiket || "";
+          document.getElementById("hizInput").value = d.kayitliAyarlar.hiz || y.hiz || 12;
+          document.getElementById("modInput").value = d.kayitliAyarlar.mod || y.mod || "sirali";
+          document.getElementById("mesajInput").value = d.kayitliAyarlar.mesajlar || y.mesajlar || "";
+          document.getElementById("isimInput").value = d.kayitliAyarlar.grupIsimleri || y.grupIsimleri || "";
+          document.getElementById("isimHizInput").value = d.kayitliAyarlar.isimHiz || y.isimHiz || 30;
         }
-        const bBag = document.getElementById('bBag');
+        const bBag = document.getElementById("bBag");
         bBag.textContent = d.baglantiDurumu;
-        bBag.className = 'badge ' + (d.baglantiDurumu === 'BAĞLI' ? 'on' : 'off');
-        document.getElementById('bagKart').style.display = d.baglantiDurumu === 'BAĞLI' ? 'none' : 'block';
+        bBag.className = "badge " + (d.baglantiDurumu === "BAĞLI" ? "on" : "off");
+        document.getElementById("bagKart").style.display = d.baglantiDurumu === "BAĞLI" ? "none" : "block";
 
-        const bMes = document.getElementById('bMes');
+        const bMes = document.getElementById("bMes");
         bMes.textContent = d.mesajDurumu;
-        bMes.className = 'badge ' + (d.mesajDurumu === 'ÇALIŞIYOR' ? 'on' : 'off');
+        bMes.className = "badge " + (d.mesajDurumu === "ÇALIŞIYOR" ? "on" : "off");
 
-        const bIsm = document.getElementById('bIsm');
+        const bIsm = document.getElementById("bIsm");
         bIsm.textContent = d.isimDurumu;
-        bIsm.className = 'badge ' + (d.isimDurumu === 'ÇALIŞIYOR' ? 'on' : 'off');
+        bIsm.className = "badge " + (d.isimDurumu === "ÇALIŞIYOR" ? "on" : "off");
 
-        document.getElementById('sMes').textContent = d.mesajSayaci;
-        document.getElementById('sIsm').textContent = d.isimSayaci;
+        document.getElementById("sMes").textContent = d.mesajSayaci;
+        document.getElementById("sIsm").textContent = d.isimSayaci;
 
-        const qrBox = document.getElementById('qrBox');
+        const qrBox = document.getElementById("qrBox");
         if (d.qrResimUrl && !d.pairingCodeStr) {
-          qrBox.style.display = 'block';
-          document.getElementById('qrImg').src = d.qrResimUrl;
-        } else qrBox.style.display = 'none';
+          qrBox.style.display = "block";
+          document.getElementById("qrImg").src = d.qrResimUrl;
+        } else {
+          qrBox.style.display = "none";
+        }
 
-        const codeBox = document.getElementById('codeBox');
+        const codeBox = document.getElementById("codeBox");
         if (d.pairingCodeStr) {
-          codeBox.style.display = 'block';
+          codeBox.style.display = "block";
           codeBox.textContent = d.pairingCodeStr;
-        } else codeBox.style.display = 'none';
+        } else {
+          codeBox.style.display = "none";
+        }
 
-        if (d.logKayitlari) document.getElementById('consoleBox').innerHTML = d.logKayitlari.join('<br>');
+        if (d.logKayitlari) document.getElementById("consoleBox").innerHTML = d.logKayitlari.join("<br>");
       } catch (e) {}
     }
 
     async function kodAl() {
-      const res = await fetch('/api/kod-al', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ numara: document.getElementById('telInput').value }) });
+      const res = await fetch("/api/kod-al", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ numara: document.getElementById("telInput").value }) });
       const d = await res.json();
       if (d.hata) alert(d.hata); else guncelle();
     }
 
     async function gruplariCek() {
-      const res = await fetch('/api/gruplari-cek', { method: 'POST' });
+      const res = await fetch("/api/gruplari-cek", { method: "POST" });
       const d = await res.json();
       if (d.hata) return alert(d.hata);
-      const list = document.getElementById('grupList');
-      list.style.display = 'block';
-      list.innerHTML = d.gruplar.map(g => '<div class="grup-item"><div><b>' + g.ad + '</b><br><small>' + g.id + '</small></div><button class="btn-cyan" style="flex:0;padding:4px 8px;" onclick="ekle(\'' + g.id + '\')">+ Ekle</button></div>').join('');
+      const list = document.getElementById("grupList");
+      list.style.display = "block";
+      list.innerHTML = "";
+      d.gruplar.forEach(function(g) {
+        const div = document.createElement("div");
+        div.className = "grup-item";
+        div.innerHTML = "<div><b>" + g.ad + "</b><br><small>" + g.id + "</small></div>";
+        const btn = document.createElement("button");
+        btn.className = "btn-cyan";
+        btn.style.cssText = "flex:0;padding:4px 8px;";
+        btn.textContent = "+ Ekle";
+        btn.onclick = function() { ekle(g.id); };
+        div.appendChild(btn);
+        list.appendChild(div);
+      });
     }
 
     function ekle(jid) {
-      const inp = document.getElementById('hedefInput');
-      const arr = inp.value.split(',').map(x => x.trim()).filter(Boolean);
-      if (!arr.includes(jid)) { arr.push(jid); inp.value = arr.join(', '); anlikKaydet(); }
+      const inp = document.getElementById("hedefInput");
+      const arr = inp.value.split(",").map(function(x) { return x.trim(); }).filter(Boolean);
+      if (!arr.includes(jid)) {
+        arr.push(jid);
+        inp.value = arr.join(", ");
+        anlikKaydet();
+      }
     }
 
     async function mesajBaslat() {
       anlikKaydet();
-      const res = await fetch('/api/mesaj-baslat', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
+      const res = await fetch("/api/mesaj-baslat", {
+        method: "POST", headers: {"Content-Type":"application/json"},
         body: JSON.stringify({
-          etiket: document.getElementById('etiketInput').value,
-          hiz: document.getElementById('hizInput').value,
-          mod: document.getElementById('modInput').value,
-          hedefler: document.getElementById('hedefInput').value,
-          mesajlar: document.getElementById('mesajInput').value
+          etiket: document.getElementById("etiketInput").value,
+          hiz: document.getElementById("hizInput").value,
+          mod: document.getElementById("modInput").value,
+          hedefler: document.getElementById("hedefInput").value,
+          mesajlar: document.getElementById("mesajInput").value
         })
       });
       const d = await res.json();
       if (d.hata) alert(d.hata); else guncelle();
     }
 
-    async function mesajDurdur() { await fetch('/api/mesaj-durdur', { method: 'POST' }); guncelle(); }
+    async function mesajDurdur() { await fetch("/api/mesaj-durdur", { method: "POST" }); guncelle(); }
 
     async function isimBaslat() {
       anlikKaydet();
-      const res = await fetch('/api/isim-baslat', {
-        method: 'POST', headers: {'Content-Type':'application/json'},
+      const res = await fetch("/api/isim-baslat", {
+        method: "POST", headers: {"Content-Type":"application/json"},
         body: JSON.stringify({
-          hedefler: document.getElementById('hedefInput').value,
-          grupIsimleri: document.getElementById('isimInput').value,
-          isimHiz: document.getElementById('isimHizInput').value
+          hedefler: document.getElementById("hedefInput").value,
+          grupIsimleri: document.getElementById("isimInput").value,
+          isimHiz: document.getElementById("isimHizInput").value
         })
       });
       const d = await res.json();
       if (d.hata) alert(d.hata); else guncelle();
     }
 
-    async function isimDurdur() { await fetch('/api/isim-durdur', { method: 'POST' }); guncelle(); }
+    async function isimDurdur() { await fetch("/api/isim-durdur", { method: "POST" }); guncelle(); }
 
     async function sil() {
-      if (!confirm('Oturum sıfırlanacak?')) return;
-      await fetch('/api/sil', { method: 'POST' });
-      document.getElementById('grupList').style.display = 'none';
+      if (!confirm("Oturum sıfırlanacak?")) return;
+      await fetch("/api/sil", { method: "POST" });
+      document.getElementById("grupList").style.display = "none";
       guncelle();
     }
 
@@ -489,7 +506,10 @@ app.get("/", (req, res) => {
     guncelle();
   </script>
 </body>
-</html>`);
+</html>`;
+
+app.get("/", (req, res) => {
+  res.send(htmlSayfa);
 });
 
 app.listen(port, () => {
