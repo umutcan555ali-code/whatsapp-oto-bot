@@ -10,6 +10,8 @@ const express = require("express");
 const QRCode = require("qrcode");
 const fs = require("fs");
 const path = require("path");
+const http = require("http");
+const https = require("https");
 
 const app = express();
 app.use(express.json());
@@ -17,462 +19,483 @@ const port = process.env.PORT || 10000;
 
 let sock = null;
 let baglantiDurumu = "BAŞLATILIYOR";
-let calismaDurumu = "DURDURULDU";
+let mesajDurumu = "DURDURULDU";
+let isimDurumu = "DURDURULDU";
 let pairingCodeStr = "";
 let qrResimUrl = "";
 let mesajDongusu = null;
+let isimDongusu = null;
 let mesajSayaci = 0;
-let grupListesi = [];
-let sonHata = "";
+let isimSayaci = 0;
+let logKayitlari = ["Sistem başlatıldı..."];
 
-let botAyarlari = {
-  etiket: "",
-  hiz: 10,
+let kayitliAyarlar = {
   hedefler: "",
-  mesajlar: ""
+  etiket: "",
+  hiz: 12,
+  mod: "sirali",
+  mesajlar: "",
+  grupIsimleri: "",
+  isimHiz: 30,
+  mesajAktif: false,
+  isimAktif: false
 };
 
+function logEkle(m) {
+  const s = new Date().toLocaleTimeString("tr-TR", { timeZone: "Europe/Istanbul" });
+  logKayitlari.unshift(`[${s}] ${m}`);
+  if (logKayitlari.length > 12) logKayitlari.pop();
+}
+
 function klasorTemizle() {
-  if (!fs.existsSync("auth_info")) {
-    fs.mkdirSync("auth_info", { recursive: true });
-    return;
+  if (!fs.existsSync("auth_info")) fs.mkdirSync("auth_info", { recursive: true });
+  for (const f of fs.readdirSync("auth_info")) {
+    try { fs.unlinkSync(path.join("auth_info", f)); } catch (e) {}
   }
-  for (const dosya of fs.readdirSync("auth_info")) {
+}
+
+function mesajDongusunuCalistir() {
+  const hedefler = kayitliAyarlar.hedefler.split(",").map(x => x.trim()).filter(Boolean)
+    .map(x => x.includes("@") ? x : `${x.replace(/\D/g, "")}@s.whatsapp.net`);
+  const havuz = kayitliAyarlar.mesajlar.split(/\n/).map(x => x.trim()).filter(Boolean);
+  if (!hedefler.length || !havuz.length) return false;
+
+  if (mesajDongusu) clearInterval(mesajDongusu);
+  mesajDurumu = "ÇALIŞIYOR";
+  const hiz = Math.max(5, parseInt(kayitliAyarlar.hiz) || 12);
+
+  mesajDongusu = setInterval(async () => {
+    if (baglantiDurumu !== "BAĞLI" || !sock) return;
     try {
-      fs.unlinkSync(path.join("auth_info", dosya));
-    } catch (e) {}
-  }
+      const idx = kayitliAyarlar.mod === "rastgele"
+        ? Math.floor(Math.random() * havuz.length)
+        : mesajSayaci % havuz.length;
+      const txt = kayitliAyarlar.etiket ? `${kayitliAyarlar.etiket} ${havuz[idx]}` : havuz[idx];
+      for (const jid of hedefler) await sock.sendMessage(jid, { text: txt });
+      mesajSayaci++;
+      logEkle(`Tur #${mesajSayaci} gönderildi.`);
+    } catch (e) {
+      logEkle("Hata: " + e.message);
+    }
+  }, hiz * 1000);
+  return true;
+}
+
+function isimDongusunuCalistir() {
+  const gruplar = kayitliAyarlar.hedefler.split(",").map(x => x.trim()).filter(x => x.endsWith("@g.us"));
+  const isimler = kayitliAyarlar.grupIsimleri.split(/\n/).map(x => x.trim()).filter(Boolean);
+  if (!gruplar.length || !isimler.length) return false;
+
+  if (isimDongusu) clearInterval(isimDongusu);
+  isimDurumu = "ÇALIŞIYOR";
+  const hiz = Math.max(15, parseInt(kayitliAyarlar.isimHiz) || 30);
+
+  isimDongusu = setInterval(async () => {
+    if (baglantiDurumu !== "BAĞLI" || !sock) return;
+    try {
+      const ad = isimler[isimSayaci % isimler.length];
+      for (const jid of gruplar) await sock.groupUpdateSubject(jid, ad);
+      isimSayaci++;
+      logEkle(`Grup adı "${ad}" yapıldı.`);
+    } catch (e) {
+      logEkle("İsim hatası: " + e.message);
+    }
+  }, hiz * 1000);
+  return true;
 }
 
 async function botuBaslat() {
   try {
-    baglantiDurumu = "HAZIRLANIYOR";
     if (!fs.existsSync("auth_info")) fs.mkdirSync("auth_info", { recursive: true });
-
     const { state, saveCreds } = await useMultiFileAuthState("auth_info");
     const { version } = await fetchLatestBaileysVersion();
 
     sock = makeWASocket({
       version,
-      logger: pino({ level: "silent" }),
+      logger: pino({ level: "fatal" }),
       printQRInTerminal: false,
       auth: state,
-      browser: Browsers.macOS("Desktop"),
-      syncFullHistory: false
+      browser: Browsers.ubuntu("Chrome"),
+      syncFullHistory: false,
+      shouldSyncHistoryMessage: () => false,
+      keepAliveIntervalMs: 25000,
+      getMessage: async () => undefined
     });
 
-    baglantiDurumu = "KOD BEKLİYOR";
-    sonHata = "";
+    baglantiDurumu = "QR / KOD BEKLİYOR";
+    sock.ev.on("creds.update", async () => { try { await saveCreds(); } catch (e) {} });
 
-    sock.ev.on("creds.update", async () => {
-      try {
-        if (!fs.existsSync("auth_info")) fs.mkdirSync("auth_info", { recursive: true });
-        await saveCreds();
-      } catch (e) {}
-    });
-
-    sock.ev.on("connection.update", async (update) => {
-      const { connection, lastDisconnect, qr } = update;
-
-      if (qr && !pairingCodeStr) {
-        qrResimUrl = await QRCode.toDataURL(qr);
-      }
+    sock.ev.on("connection.update", async (u) => {
+      const { connection, lastDisconnect, qr } = u;
+      if (qr && !pairingCodeStr) qrResimUrl = await QRCode.toDataURL(qr);
 
       if (connection === "open") {
         baglantiDurumu = "BAĞLI";
         pairingCodeStr = "";
         qrResimUrl = "";
-        sonHata = "";
-        console.log("WhatsApp Bağlandı!");
+        logEkle("WhatsApp bağlandı!");
+        setTimeout(() => {
+          if (kayitliAyarlar.mesajAktif) mesajDongusunuCalistir();
+          if (kayitliAyarlar.isimAktif) isimDongusunuCalistir();
+        }, 2000);
       }
 
       if (connection === "close") {
         baglantiDurumu = "KAPALI";
         if (mesajDongusu) clearInterval(mesajDongusu);
-        calismaDurumu = "DURDURULDU";
+        if (isimDongusu) clearInterval(isimDongusu);
+        mesajDurumu = "DURDURULDU";
+        isimDurumu = "DURDURULDU";
 
-        const statusCode = lastDisconnect?.error?.output?.statusCode;
-        const tekrarBaglan = statusCode !== DisconnectReason.loggedOut;
-
-        if (!tekrarBaglan || statusCode === 401 || statusCode === 405) {
+        const code = lastDisconnect?.error?.output?.statusCode;
+        if (code === DisconnectReason.loggedOut) {
+          logEkle("Hesaptan çıkış yapıldı. Yeni QR okutun.");
           klasorTemizle();
           pairingCodeStr = "";
           qrResimUrl = "";
         }
-
         setTimeout(botuBaslat, 3000);
       }
     });
   } catch (err) {
     baglantiDurumu = "HATA";
-    sonHata = err.message;
+    logEkle("Hata: " + err.message);
+    setTimeout(botuBaslat, 5000);
   }
 }
 
-// --- API UÇLARI ---
+app.get("/ping", (req, res) => res.send("OK"));
 
 app.get("/api/durum", (req, res) => {
   res.json({
-    baglantiDurumu,
-    calismaDurumu,
-    pairingCodeStr,
-    qrResimUrl,
-    mesajSayaci,
-    grupListesi,
-    sonHata
+    baglantiDurumu, mesajDurumu, isimDurumu, pairingCodeStr,
+    qrResimUrl, mesajSayaci, isimSayaci, logKayitlari, kayitliAyarlar
   });
+});
+
+app.post("/api/taslak-kaydet", (req, res) => {
+  kayitliAyarlar = { ...kayitliAyarlar, ...req.body };
+  res.json({ ok: true });
 });
 
 app.post("/api/kod-al", async (req, res) => {
   try {
-    const numara = (req.body.numara || "").replace(/\D/g, "");
-    if (!numara || numara.length < 10) {
-      return res.status(400).json({ hata: "Geçerli bir numara girin (Ülke koduyla bitişik yazın)" });
-    }
-    if (!sock) {
-      return res.status(400).json({ hata: "Soket hazır değil, 5 saniye bekleyin." });
-    }
-    if (sock.authState.creds.registered) {
-      return res.status(400).json({ hata: "Zaten bağlı bir oturum var. Önce Sil butonuna basın." });
-    }
-    const kod = await sock.requestPairingCode(numara);
+    const num = (req.body.numara || "").replace(/\D/g, "");
+    if (num.length < 10) return res.status(400).json({ hata: "Geçerli numara girin" });
+    if (!sock) return res.status(400).json({ hata: "Soket hazır değil" });
+    const kod = await sock.requestPairingCode(num);
     pairingCodeStr = kod?.match(/.{1,4}/g)?.join("-") || kod;
     qrResimUrl = "";
     res.json({ kod: pairingCodeStr });
-  } catch (err) {
-    res.status(500).json({ hata: "Kod alınamadı: " + err.message });
-  }
+  } catch (e) { res.status(500).json({ hata: e.message }); }
 });
 
 app.post("/api/gruplari-cek", async (req, res) => {
   try {
-    if (baglantiDurumu !== "BAĞLI" || !sock) {
-      return res.status(400).json({ hata: "Önce WhatsApp bağlantısı kurun." });
-    }
-    const gruplar = await sock.groupFetchAllParticipating();
-    grupListesi = Object.values(gruplar).map((g) => ({
-      id: g.id,
-      ad: g.subject,
-      kisiSayisi: g.participants ? g.participants.length : 0
-    }));
-    res.json({ gruplar: grupListesi });
-  } catch (err) {
-    res.status(500).json({ hata: "Gruplar çekilemedi: " + err.message });
-  }
+    if (baglantiDurumu !== "BAĞLI") return res.status(400).json({ hata: "Önce bağlanın" });
+    const g = await sock.groupFetchAllParticipating();
+    const list = Object.values(g).map(x => ({ id: x.id, ad: x.subject, kisiSayisi: x.participants?.length || 0 }));
+    res.json({ gruplar: list });
+  } catch (e) { res.status(500).json({ hata: e.message }); }
 });
 
-app.post("/api/baslat", (req, res) => {
-  if (baglantiDurumu !== "BAĞLI" || !sock) {
-    return res.status(400).json({ hata: "WhatsApp bağlı değil!" });
-  }
+app.post("/api/mesaj-baslat", (req, res) => {
+  if (baglantiDurumu !== "BAĞLI") return res.status(400).json({ hata: "Bağlı değil" });
+  Object.assign(kayitliAyarlar, req.body, { mesajAktif: true });
+  if (!mesajDongusunuCalistir()) return res.status(400).json({ hata: "Hedef ve mesaj girin" });
+  res.json({ ok: true });
+});
 
-  botAyarlari = {
-    etiket: (req.body.etiket || "").trim(),
-    hiz: Math.max(3, parseInt(req.body.hiz) || 10),
-    hedefler: (req.body.hedefler || "").trim(),
-    mesajlar: (req.body.mesajlar || "").trim()
-  };
-
-  const hedefListesi = botAyarlari.hedefler
-    .split(",")
-    .map((h) => h.trim())
-    .filter(Boolean)
-    .map((h) => (h.includes("@") ? h : `${h.replace(/\D/g, "")}@s.whatsapp.net`));
-
-  const mesajHavuzu = botAyarlari.mesajlar
-    .split(/\n|,/)
-    .map((m) => m.trim())
-    .filter(Boolean);
-
-  if (hedefListesi.length === 0 || mesajHavuzu.length === 0) {
-    return res.status(400).json({ hata: "Hedef ve mesaj alanı boş bırakılamaz!" });
-  }
-
+app.post("/api/mesaj-durdur", (req, res) => {
   if (mesajDongusu) clearInterval(mesajDongusu);
-  calismaDurumu = "ÇALIŞIYOR";
-
-  mesajDongusu = setInterval(async () => {
-    try {
-      const secilenMesaj = mesajHavuzu[mesajSayaci % mesajHavuzu.length];
-      const tamMesaj = botAyarlari.etiket
-        ? `${botAyarlari.etiket} ${secilenMesaj}`
-        : secilenMesaj;
-
-      for (const hedefJid of hedefListesi) {
-        await sock.sendMessage(hedefJid, { text: tamMesaj });
-      }
-      mesajSayaci++;
-    } catch (e) {
-      console.error("Gönderim hatası:", e.message);
-    }
-  }, botAyarlari.hiz * 1000);
-
-  res.json({ durum: "ÇALIŞIYOR" });
+  mesajDurumu = "DURDURULDU";
+  kayitliAyarlar.mesajAktif = false;
+  res.json({ ok: true });
 });
 
-app.post("/api/durdur", (req, res) => {
+app.post("/api/isim-baslat", (req, res) => {
+  if (baglantiDurumu !== "BAĞLI") return res.status(400).json({ hata: "Bağlı değil" });
+  Object.assign(kayitliAyarlar, req.body, { isimAktif: true });
+  if (!isimDongusunuCalistir()) return res.status(400).json({ hata: "Grup ID ve isim girin" });
+  res.json({ ok: true });
+});
+
+app.post("/api/isim-durdur", (req, res) => {
+  if (isimDongusu) clearInterval(isimDongusu);
+  isimDurumu = "DURDURULDU";
+  kayitliAyarlar.isimAktif = false;
+  res.json({ ok: true });
+});
+
+app.post("/api/sil", (req, res) => {
   if (mesajDongusu) clearInterval(mesajDongusu);
-  calismaDurumu = "DURDURULDU";
-  res.json({ durum: "DURDURULDU" });
+  if (isimDongusu) clearInterval(isimDongusu);
+  mesajDurumu = "DURDURULDU";
+  isimDurumu = "DURDURULDU";
+  kayitliAyarlar.mesajAktif = false;
+  kayitliAyarlar.isimAktif = false;
+  try { sock?.end(undefined); } catch (e) {}
+  klasorTemizle();
+  pairingCodeStr = "";
+  qrResimUrl = "";
+  mesajSayaci = 0;
+  isimSayaci = 0;
+  setTimeout(botuBaslat, 1500);
+  res.json({ ok: true });
 });
 
-app.post("/api/sil", async (req, res) => {
-  try {
-    if (mesajDongusu) clearInterval(mesajDongusu);
-    calismaDurumu = "DURDURULDU";
-    if (sock) {
-      try { sock.end(undefined); } catch (e) {}
-    }
-    klasorTemizle();
-    pairingCodeStr = "";
-    qrResimUrl = "";
-    grupListesi = [];
-    mesajSayaci = 0;
-    setTimeout(botuBaslat, 1500);
-    res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ hata: err.message });
-  }
-});
-
-// --- ARAYÜZ ---
 app.get("/", (req, res) => {
-  res.send(`
-<!DOCTYPE html>
+  res.send(`<!DOCTYPE html>
 <html lang="tr">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>WhatsApp Kontrol Paneli</title>
+  <title>SORUNSUZ TEAM • Kontrol Merkezi</title>
   <style>
-    * { box-sizing: border-box; font-family: 'Segoe UI', sans-serif; }
-    body {
-      margin: 0; padding: 16px;
-      background: radial-gradient(circle at top, #1f0a14, #0a0608);
-      color: #f1f1f1; min-height: 100vh;
-    }
-    .container {
-      max-width: 480px; margin: 0 auto;
-      background: rgba(20, 14, 18, 0.92);
-      border: 1px solid #3a1c28; border-radius: 16px;
-      padding: 18px; box-shadow: 0 0 25px rgba(255, 0, 85, 0.15);
-    }
-    .header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
-    .title { font-size: 20px; font-weight: 800; color: #ff2e63; letter-spacing: 1px; margin-right: auto; }
-    .badge {
-      padding: 4px 10px; border-radius: 20px; font-size: 11px; font-weight: bold;
-      border: 1px solid #444; background: #1a1a1a;
-    }
-    .badge.green { border-color: #00e676; color: #00e676; background: rgba(0,230,118,0.1); }
-    .badge.red { border-color: #ff1744; color: #ff5252; background: rgba(255,23,68,0.1); }
-    .btn-row { display: flex; gap: 10px; margin-bottom: 12px; }
-    button {
-      border: none; border-radius: 10px; padding: 12px 16px;
-      font-size: 14px; font-weight: bold; cursor: pointer; transition: 0.2s;
-    }
-    button:active { transform: scale(0.97); }
-    .btn-purple { background: linear-gradient(135deg, #4a148c, #311b92); color: #fff; flex: 1; border: 1px solid #7c4dff; }
-    .btn-pink { background: linear-gradient(135deg, #ad1457, #880e4f); color: #fff; flex: 1; border: 1px solid #ff4081; }
-    .btn-dark { background: #1e161a; color: #ccc; border: 1px solid #3d2832; }
-    .btn-green { background: #1b5e20; color: #fff; width: 100%; border: 1px solid #00e676; margin-top: 8px; }
-    label { display: block; font-size: 13px; color: #bbb; margin: 14px 0 6px; }
-    input, textarea {
-      width: 100%; background: #120c0f; border: 1px solid #3a1c28;
-      border-radius: 10px; padding: 12px; color: #fff; font-size: 14px; outline: none;
-    }
-    input:focus, textarea:focus { border-color: #ff2e63; }
-    .kod-kutu {
-      margin-top: 10px; padding: 12px; background: #1b2e20; border: 1px dashed #00e676;
-      border-radius: 10px; text-align: center; font-size: 22px; font-weight: bold;
-      letter-spacing: 3px; color: #00e676; display: none;
-    }
-    .qr-kutu {
-      margin-top: 12px; text-align: center; display: none;
-      background: #fff; padding: 10px; border-radius: 12px; width: 220px; margin-left: auto; margin-right: auto;
-    }
-    .qr-kutu img { width: 100%; display: block; }
-    .hata-kutu {
-      margin-top: 10px; padding: 10px; background: #2e1519; border: 1px solid #ff1744;
-      border-radius: 8px; font-size: 12px; color: #ff8a80; display: none;
-    }
-    .grup-listesi {
-      margin-top: 12px; background: #120c0f; border: 1px solid #2d1620;
-      border-radius: 12px; padding: 10px; max-height: 220px; overflow-y: auto; display: none;
-    }
-    .grup-item {
-      display: flex; justify-content: space-between; align-items: center;
-      padding: 10px 6px; border-bottom: 1px solid #24121a;
-    }
-    .grup-item:last-child { border-bottom: none; }
-    .grup-ad { font-size: 14px; font-weight: bold; color: #fff; }
-    .grup-id { font-size: 11px; color: #888; margin-top: 2px; }
-    .btn-ekle {
-      background: #2b141e; color: #ff5c8a; border: 1px solid #69233c;
-      padding: 6px 12px; border-radius: 8px; font-size: 12px;
-    }
-    .sayac { text-align: right; font-size: 12px; color: #888; margin-top: 10px; }
+    * { box-sizing: border-box; font-family: sans-serif; }
+    body { margin: 0; padding: 14px; background: #060b19; color: #e2e8f0; }
+    .container { max-width: 500px; margin: 0 auto; background: #0f172a; border: 1px solid #1e293b; border-radius: 18px; padding: 16px; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1e293b; padding-bottom: 12px; margin-bottom: 14px; }
+    .brand { font-size: 20px; font-weight: 900; color: #00f5d4; }
+    .badge { padding: 4px 10px; border-radius: 20px; font-size: 11px; font-weight: bold; }
+    .on { background: rgba(0,245,212,0.15); color: #00f5d4; border: 1px solid #00f5d4; }
+    .off { background: rgba(244,63,94,0.15); color: #fb7185; border: 1px solid #f43f5e; }
+    .card { background: #090e1c; border: 1px solid #1e293b; border-radius: 12px; padding: 12px; margin-bottom: 12px; }
+    .title { font-size: 12px; font-weight: bold; color: #38bdf8; margin-bottom: 8px; display: flex; justify-content: space-between; }
+    .row { display: flex; gap: 8px; margin-bottom: 8px; }
+    .col { flex: 1; }
+    label { display: block; font-size: 11px; color: #94a3b8; margin-bottom: 4px; }
+    input, textarea, select { width: 100%; background: #070c18; border: 1px solid #1e293b; border-radius: 8px; padding: 10px; color: #fff; font-size: 13px; }
+    button { border: none; border-radius: 8px; padding: 10px 12px; font-size: 13px; font-weight: bold; cursor: pointer; }
+    .btn-cyan { background: #00f5d4; color: #041014; flex: 1; }
+    .btn-violet { background: #8b5cf6; color: #fff; flex: 1; }
+    .btn-stop { background: #1e293b; color: #cbd5e1; }
+    .btn-danger { background: #4c0519; color: #fb7185; }
+    .qr-box { display: none; text-align: center; margin: 10px auto; background: #fff; padding: 8px; border-radius: 10px; width: 200px; }
+    .qr-box img { width: 100%; }
+    .code-box { display: none; margin-top: 8px; padding: 10px; text-align: center; border: 1px dashed #00f5d4; color: #00f5d4; font-size: 18px; font-weight: bold; }
+    .grup-list { display: none; max-height: 180px; overflow-y: auto; margin-top: 8px; }
+    .grup-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid #1e293b; }
+    .console { background: #04070f; border: 1px solid #1e293b; border-radius: 8px; padding: 8px; font-family: monospace; font-size: 11px; color: #38bdf8; max-height: 100px; overflow-y: auto; }
   </style>
 </head>
 <body>
   <div class="container">
     <div class="header">
-      <div class="title">WHATSAPP</div>
-      <span id="durumCalisma" class="badge red">DURDURULDU</span>
-      <span id="durumBaglanti" class="badge red">BAŞLATILIYOR</span>
+      <div class="brand">SORUNSUZ TEAM</div>
+      <div>
+        <span id="bBag" class="badge off">BEKLİYOR</span>
+        <button class="btn-danger" style="padding:4px 8px; font-size:11px;" onclick="sil()">Sıfırla</button>
+      </div>
     </div>
 
-    <div class="btn-row">
-      <button class="btn-purple" onclick="gruplariCek()">📋 Grupları Çek</button>
-      <button class="btn-pink" onclick="baslat()">▶ Başlat</button>
+    <div id="bagKart" class="card">
+      <div class="title"><span>⚡ Cihaz Bağlantısı</span></div>
+      <div id="qrBox" class="qr-box"><img id="qrImg" src="" /></div>
+      <div class="row">
+        <input type="text" id="telInput" placeholder="Numara: 905xxxxxxxxx">
+        <button class="btn-cyan" style="flex:0 0 auto;" onclick="kodAl()">Kod Al</button>
+      </div>
+      <div id="codeBox" class="code-box"></div>
     </div>
 
-    <div class="btn-row">
-      <button class="btn-dark" onclick="durdur()">⛔ Durdur</button>
-      <button class="btn-dark" onclick="sil()">Sil</button>
+    <div class="card">
+      <div class="title">
+        <span>🎯 Hedef Gruplar / Kişiler</span>
+        <button class="btn-violet" style="padding:4px 8px; font-size:11px; flex:0;" onclick="gruplariCek()">Grupları Çek</button>
+      </div>
+      <input type="text" id="hedefInput" oninput="anlikKaydet()" placeholder="120363...@g.us">
+      <div id="grupList" class="grup-list"></div>
     </div>
 
-    <div id="hataKutusu" class="hata-kutu"></div>
+    <div class="card">
+      <div class="title"><span>💬 Otomatik Mesaj</span><span id="bMes" class="badge off">DURDURULDU</span></div>
+      <div class="row">
+        <div class="col"><label>Etiket</label><input type="text" id="etiketInput" oninput="anlikKaydet()"></div>
+        <div class="col"><label>Hız (Sn)</label><input type="number" id="hizInput" oninput="anlikKaydet()" value="12" min="5"></div>
+        <div class="col"><label>Mod</label><select id="modInput" onchange="anlikKaydet()"><option value="sirali">Sıralı</option><option value="rastgele">Rastgele</option></select></div>
+      </div>
+      <label>Mesaj Havuzu (Her satıra bir mesaj)</label>
+      <textarea id="mesajInput" oninput="anlikKaydet()" rows="3"></textarea>
+      <div class="row" style="margin-top:8px;">
+        <button class="btn-cyan" onclick="mesajBaslat()">▶ Başlat</button>
+        <button class="btn-stop" onclick="mesajDurdur()">Durdur</button>
+      </div>
+    </div>
 
-    <label>Kod ile bağlan: 905xxxxxxxxxx</label>
-    <input type="text" id="telefonInput" placeholder="905551112233">
-    <button class="btn-green" onclick="kodAl()">🔢 Kod Al</button>
-    <div id="kodKutusu" class="kod-kutu"></div>
-    <div id="qrKutusu" class="qr-kutu"><img id="qrImg" src="" /></div>
+    <div class="card">
+      <div class="title"><span>✏️ Otomatik Grup Adı</span><span id="bIsm" class="badge off">DURDURULDU</span></div>
+      <div class="row">
+        <div class="col" style="flex:2;"><label>Grup İsimleri</label><textarea id="isimInput" oninput="anlikKaydet()" rows="2"></textarea></div>
+        <div class="col"><label>Süre (Sn)</label><input type="number" id="isimHizInput" oninput="anlikKaydet()" value="30" min="15"></div>
+      </div>
+      <div class="row">
+        <button class="btn-violet" onclick="isimBaslat()">▶ Başlat</button>
+        <button class="btn-stop" onclick="isimDurdur()">Durdur</button>
+      </div>
+    </div>
 
-    <div id="grupListesiKutusu" class="grup-listesi"></div>
-
-    <label>Etiket / İsim (opsiyonel)</label>
-    <input type="text" id="etiketInput" placeholder="Örn: duyuru">
-
-    <label>Hız / Delay (sn)</label>
-    <input type="number" id="hizInput" value="10" min="3">
-
-    <label>Hedef Numaralar / Grup JID'ler (virgül ile ayır: 905551112233, 120363...@g.us)</label>
-    <input type="text" id="hedefInput" placeholder="120363...@g.us">
-
-    <label>Mesaj Havuzu (virgül veya satır sonu ile ayır)</label>
-    <textarea id="mesajInput" rows="4" placeholder="Mesaj 1&#10;Mesaj 2"></textarea>
-
-    <div class="sayac">Gönderilen Tur: <b id="sayacText">0</b></div>
+    <div class="console" id="consoleBox">Sistem hazır...</div>
+    <div style="display:flex; justify-content:space-between; font-size:12px; color:#94a3b8; margin-top:6px;">
+      <span>Mesaj Turu: <b id="sMes">0</b></span>
+      <span>İsim Değişimi: <b id="sIsm">0</b></span>
+    </div>
   </div>
 
   <script>
-    async function durumGuncelle() {
+    let doldu = false;
+    let timer = null;
+
+    (function() {
+      try {
+        const y = JSON.parse(localStorage.getItem('wa_sorunsuz')) || {};
+        if (y.hedefler) document.getElementById('hedefInput').value = y.hedefler;
+        if (y.etiket) document.getElementById('etiketInput').value = y.etiket;
+        if (y.hiz) document.getElementById('hizInput').value = y.hiz;
+        if (y.mod) document.getElementById('modInput').value = y.mod;
+        if (y.mesajlar) document.getElementById('mesajInput').value = y.mesajlar;
+        if (y.grupIsimleri) document.getElementById('isimInput').value = y.grupIsimleri;
+        if (y.isimHiz) document.getElementById('isimHizInput').value = y.isimHiz;
+      } catch (e) {}
+    })();
+
+    function anlikKaydet() {
+      const v = {
+        hedefler: document.getElementById('hedefInput').value,
+        etiket: document.getElementById('etiketInput').value,
+        hiz: document.getElementById('hizInput').value,
+        mod: document.getElementById('modInput').value,
+        mesajlar: document.getElementById('mesajInput').value,
+        grupIsimleri: document.getElementById('isimInput').value,
+        isimHiz: document.getElementById('isimHizInput').value
+      };
+      localStorage.setItem('wa_sorunsuz', JSON.stringify(v));
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        fetch('/api/taslak-kaydet', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(v) }).catch(()=>{});
+      }, 800);
+    }
+
+    async function guncelle() {
       try {
         const res = await fetch('/api/durum');
-        const data = await res.json();
-
-        const bCalisma = document.getElementById('durumCalisma');
-        bCalisma.textContent = data.calismaDurumu;
-        bCalisma.className = 'badge ' + (data.calismaDurumu === 'ÇALIŞIYOR' ? 'green' : 'red');
-
-        const bBaglanti = document.getElementById('durumBaglanti');
-        bBaglanti.textContent = data.baglantiDurumu;
-        bBaglanti.className = 'badge ' + (data.baglantiDurumu === 'BAĞLI' ? 'green' : 'red');
-
-        document.getElementById('sayacText').textContent = data.mesajSayaci;
-
-        const hataKutusu = document.getElementById('hataKutusu');
-        if (data.sonHata) {
-          hataKutusu.style.display = 'block';
-          hataKutusu.textContent = 'Hata: ' + data.sonHata;
-        } else {
-          hataKutusu.style.display = 'none';
+        const d = await res.json();
+        if (d.kayitliAyarlar && !doldu) {
+          doldu = true;
+          const y = JSON.parse(localStorage.getItem('wa_sorunsuz') || '{}');
+          document.getElementById('hedefInput').value = d.kayitliAyarlar.hedefler || y.hedefler || '';
+          document.getElementById('etiketInput').value = d.kayitliAyarlar.etiket || y.etiket || '';
+          document.getElementById('hizInput').value = d.kayitliAyarlar.hiz || y.hiz || 12;
+          document.getElementById('modInput').value = d.kayitliAyarlar.mod || y.mod || 'sirali';
+          document.getElementById('mesajInput').value = d.kayitliAyarlar.mesajlar || y.mesajlar || '';
+          document.getElementById('isimInput').value = d.kayitliAyarlar.grupIsimleri || y.grupIsimleri || '';
+          document.getElementById('isimHizInput').value = d.kayitliAyarlar.isimHiz || y.isimHiz || 30;
         }
+        const bBag = document.getElementById('bBag');
+        bBag.textContent = d.baglantiDurumu;
+        bBag.className = 'badge ' + (d.baglantiDurumu === 'BAĞLI' ? 'on' : 'off');
+        document.getElementById('bagKart').style.display = d.baglantiDurumu === 'BAĞLI' ? 'none' : 'block';
 
-        const kodKutusu = document.getElementById('kodKutusu');
-        if (data.pairingCodeStr) {
-          kodKutusu.style.display = 'block';
-          kodKutusu.textContent = data.pairingCodeStr;
-        } else {
-          kodKutusu.style.display = 'none';
-        }
+        const bMes = document.getElementById('bMes');
+        bMes.textContent = d.mesajDurumu;
+        bMes.className = 'badge ' + (d.mesajDurumu === 'ÇALIŞIYOR' ? 'on' : 'off');
 
-        const qrKutusu = document.getElementById('qrKutusu');
-        if (data.qrResimUrl && !data.pairingCodeStr) {
-          qrKutusu.style.display = 'block';
-          document.getElementById('qrImg').src = data.qrResimUrl;
-        } else {
-          qrKutusu.style.display = 'none';
-        }
+        const bIsm = document.getElementById('bIsm');
+        bIsm.textContent = d.isimDurumu;
+        bIsm.className = 'badge ' + (d.isimDurumu === 'ÇALIŞIYOR' ? 'on' : 'off');
+
+        document.getElementById('sMes').textContent = d.mesajSayaci;
+        document.getElementById('sIsm').textContent = d.isimSayaci;
+
+        const qrBox = document.getElementById('qrBox');
+        if (d.qrResimUrl && !d.pairingCodeStr) {
+          qrBox.style.display = 'block';
+          document.getElementById('qrImg').src = d.qrResimUrl;
+        } else qrBox.style.display = 'none';
+
+        const codeBox = document.getElementById('codeBox');
+        if (d.pairingCodeStr) {
+          codeBox.style.display = 'block';
+          codeBox.textContent = d.pairingCodeStr;
+        } else codeBox.style.display = 'none';
+
+        if (d.logKayitlari) document.getElementById('consoleBox').innerHTML = d.logKayitlari.join('<br>');
       } catch (e) {}
     }
 
     async function kodAl() {
-      const numara = document.getElementById('telefonInput').value;
-      const res = await fetch('/api/kod-al', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ numara })
-      });
-      const data = await res.json();
-      if (data.hata) alert(data.hata);
-      else durumGuncelle();
+      const res = await fetch('/api/kod-al', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ numara: document.getElementById('telInput').value }) });
+      const d = await res.json();
+      if (d.hata) alert(d.hata); else guncelle();
     }
 
     async function gruplariCek() {
       const res = await fetch('/api/gruplari-cek', { method: 'POST' });
-      const data = await res.json();
-      if (data.hata) return alert(data.hata);
-
-      const kutu = document.getElementById('grupListesiKutusu');
-      kutu.style.display = 'block';
-      kutu.innerHTML = data.gruplar.map(g => \`
-        <div class="grup-item">
-          <div>
-            <div class="grup-ad">\${g.ad} (\${g.kisiSayisi} kişi)</div>
-            <div class="grup-id">\${g.id}</div>
-          </div>
-          <button class="btn-ekle" onclick="hedefEkle('\${g.id}')">+ Ekle</button>
-        </div>
-      \`).join('');
+      const d = await res.json();
+      if (d.hata) return alert(d.hata);
+      const list = document.getElementById('grupList');
+      list.style.display = 'block';
+      list.innerHTML = d.gruplar.map(g => '<div class="grup-item"><div><b>' + g.ad + '</b><br><small>' + g.id + '</small></div><button class="btn-cyan" style="flex:0;padding:4px 8px;" onclick="ekle(\'' + g.id + '\')">+ Ekle</button></div>').join('');
     }
 
-    function hedefEkle(jid) {
-      const input = document.getElementById('hedefInput');
-      const mevcut = input.value.split(',').map(x => x.trim()).filter(Boolean);
-      if (!mevcut.includes(jid)) {
-        mevcut.push(jid);
-        input.value = mevcut.join(', ');
-      }
+    function ekle(jid) {
+      const inp = document.getElementById('hedefInput');
+      const arr = inp.value.split(',').map(x => x.trim()).filter(Boolean);
+      if (!arr.includes(jid)) { arr.push(jid); inp.value = arr.join(', '); anlikKaydet(); }
     }
 
-    async function baslat() {
-      const payload = {
-        etiket: document.getElementById('etiketInput').value,
-        hiz: document.getElementById('hizInput').value,
-        hedefler: document.getElementById('hedefInput').value,
-        mesajlar: document.getElementById('mesajInput').value
-      };
-      const res = await fetch('/api/baslat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+    async function mesajBaslat() {
+      anlikKaydet();
+      const res = await fetch('/api/mesaj-baslat', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          etiket: document.getElementById('etiketInput').value,
+          hiz: document.getElementById('hizInput').value,
+          mod: document.getElementById('modInput').value,
+          hedefler: document.getElementById('hedefInput').value,
+          mesajlar: document.getElementById('mesajInput').value
+        })
       });
-      const data = await res.json();
-      if (data.hata) alert(data.hata);
-      else durumGuncelle();
+      const d = await res.json();
+      if (d.hata) alert(d.hata); else guncelle();
     }
 
-    async function durdur() {
-      await fetch('/api/durdur', { method: 'POST' });
-      durumGuncelle();
+    async function mesajDurdur() { await fetch('/api/mesaj-durdur', { method: 'POST' }); guncelle(); }
+
+    async function isimBaslat() {
+      anlikKaydet();
+      const res = await fetch('/api/isim-baslat', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({
+          hedefler: document.getElementById('hedefInput').value,
+          grupIsimleri: document.getElementById('isimInput').value,
+          isimHiz: document.getElementById('isimHizInput').value
+        })
+      });
+      const d = await res.json();
+      if (d.hata) alert(d.hata); else guncelle();
     }
+
+    async function isimDurdur() { await fetch('/api/isim-durdur', { method: 'POST' }); guncelle(); }
 
     async function sil() {
-      if (!confirm('Oturum tamamen silinecek, emin misiniz?')) return;
+      if (!confirm('Oturum sıfırlanacak?')) return;
       await fetch('/api/sil', { method: 'POST' });
-      document.getElementById('grupListesiKutusu').style.display = 'none';
-      durumGuncelle();
+      document.getElementById('grupList').style.display = 'none';
+      guncelle();
     }
 
-    setInterval(durumGuncelle, 2000);
-    durumGuncelle();
+    setInterval(guncelle, 2000);
+    guncelle();
   </script>
 </body>
-</html>
-  `);
+</html>`);
 });
 
-app.listen(port, () => console.log("Panel aktif: " + port));
+app.listen(port, () => {
+  console.log("SORUNSUZ TEAM aktif: " + port);
+  const u = process.env.RENDER_EXTERNAL_URL;
+  if (u) setInterval(() => { (u.startsWith("https") ? https : http).get(`${u}/ping`, ()=>{}).on("error", ()=>{}); }, 240000);
+});
+
 botuBaslat();
