@@ -18,6 +18,7 @@ app.use(express.json());
 const port = process.env.PORT || 10000;
 
 let sock = null;
+let baslatiliyorMu = false;
 let baglantiDurumu = "BAŞLATILIYOR";
 let mesajDurumu = "DURDURULDU";
 let isimDurumu = "DURDURULDU";
@@ -44,7 +45,7 @@ let kayitliAyarlar = {
 function logEkle(m) {
   const s = new Date().toLocaleTimeString("tr-TR", { timeZone: "Europe/Istanbul" });
   logKayitlari.unshift(`[${s}] ${m}`);
-  if (logKayitlari.length > 12) logKayitlari.pop();
+  if (logKayitlari.length > 15) logKayitlari.pop();
 }
 
 function klasorTemizle() {
@@ -64,20 +65,25 @@ function mesajDongusunuCalistir() {
   mesajDurumu = "ÇALIŞIYOR";
   const hiz = Math.max(5, parseInt(kayitliAyarlar.hiz) || 12);
 
-  mesajDongusu = setInterval(async () => {
+  const gonder = async () => {
     if (baglantiDurumu !== "BAĞLI" || !sock) return;
     try {
       const idx = kayitliAyarlar.mod === "rastgele"
         ? Math.floor(Math.random() * havuz.length)
         : mesajSayaci % havuz.length;
       const txt = kayitliAyarlar.etiket ? `${kayitliAyarlar.etiket} ${havuz[idx]}` : havuz[idx];
-      for (const jid of hedefler) await sock.sendMessage(jid, { text: txt });
+      for (const jid of hedefler) {
+        await sock.sendMessage(jid, { text: txt });
+      }
       mesajSayaci++;
       logEkle(`Tur #${mesajSayaci} gönderildi.`);
     } catch (e) {
-      logEkle("Hata: " + e.message);
+      logEkle("Gönderim Hatası: " + e.message);
     }
-  }, hiz * 1000);
+  };
+
+  gonder();
+  mesajDongusu = setInterval(gonder, hiz * 1000);
   return true;
 }
 
@@ -90,27 +96,43 @@ function isimDongusunuCalistir() {
   isimDurumu = "ÇALIŞIYOR";
   const hiz = Math.max(15, parseInt(kayitliAyarlar.isimHiz) || 30);
 
-  isimDongusu = setInterval(async () => {
+  const degistir = async () => {
     if (baglantiDurumu !== "BAĞLI" || !sock) return;
     try {
       const ad = isimler[isimSayaci % isimler.length];
-      for (const jid of gruplar) await sock.groupUpdateSubject(jid, ad);
+      for (const jid of gruplar) {
+        await sock.groupUpdateSubject(jid, ad);
+      }
       isimSayaci++;
       logEkle(`Grup adı "${ad}" yapıldı.`);
     } catch (e) {
       logEkle("İsim hatası: " + e.message);
     }
-  }, hiz * 1000);
+  };
+
+  degistir();
+  isimDongusu = setInterval(degistir, hiz * 1000);
   return true;
 }
 
 async function botuBaslat() {
+  if (baslatiliyorMu) return;
+  baslatiliyorMu = true;
+
   try {
+    if (sock) {
+      try {
+        sock.ev.removeAllListeners();
+        sock.end(undefined);
+      } catch (e) {}
+      sock = null;
+    }
+
     if (!fs.existsSync("auth_info")) fs.mkdirSync("auth_info", { recursive: true });
     const { state, saveCreds } = await useMultiFileAuthState("auth_info");
     const { version } = await fetchLatestBaileysVersion();
 
-    sock = makeWASocket({
+    const yeniSock = makeWASocket({
       version,
       logger: pino({ level: "fatal" }),
       printQRInTerminal: false,
@@ -122,18 +144,28 @@ async function botuBaslat() {
       getMessage: async () => undefined
     });
 
+    sock = yeniSock;
     baglantiDurumu = "QR / KOD BEKLİYOR";
-    sock.ev.on("creds.update", async () => { try { await saveCreds(); } catch (e) {} });
 
-    sock.ev.on("connection.update", async (u) => {
+    yeniSock.ev.on("creds.update", async () => {
+      try { await saveCreds(); } catch (e) {}
+    });
+
+    yeniSock.ev.on("connection.update", async (u) => {
+      if (sock !== yeniSock) return;
       const { connection, lastDisconnect, qr } = u;
-      if (qr && !pairingCodeStr) qrResimUrl = await QRCode.toDataURL(qr);
+
+      if (qr && !pairingCodeStr) {
+        qrResimUrl = await QRCode.toDataURL(qr);
+      }
 
       if (connection === "open") {
+        baslatiliyorMu = false;
         baglantiDurumu = "BAĞLI";
         pairingCodeStr = "";
         qrResimUrl = "";
-        logEkle("WhatsApp bağlandı!");
+        logEkle("WhatsApp bağlandı! (Stabil)");
+
         setTimeout(() => {
           if (kayitliAyarlar.mesajAktif) mesajDongusunuCalistir();
           if (kayitliAyarlar.isimAktif) isimDongusunuCalistir();
@@ -141,6 +173,7 @@ async function botuBaslat() {
       }
 
       if (connection === "close") {
+        baslatiliyorMu = false;
         baglantiDurumu = "KAPALI";
         if (mesajDongusu) clearInterval(mesajDongusu);
         if (isimDongusu) clearInterval(isimDongusu);
@@ -148,16 +181,24 @@ async function botuBaslat() {
         isimDurumu = "DURDURULDU";
 
         const code = lastDisconnect?.error?.output?.statusCode;
-        if (code === DisconnectReason.loggedOut) {
-          logEkle("Hesaptan çıkış yapıldı. Yeni QR okutun.");
+        logEkle(`Bağlantı kesildi (Kod: ${code || "?"})`);
+
+        if (code === DisconnectReason.loggedOut || code === 401) {
+          logEkle("Oturum kapatıldı. Yeni QR okutun.");
           klasorTemizle();
           pairingCodeStr = "";
           qrResimUrl = "";
+          setTimeout(botuBaslat, 3000);
+        } else if (code === 440) {
+          logEkle("Çakışma algılandı (440), 10 sn bekleniyor...");
+          setTimeout(botuBaslat, 10000);
+        } else {
+          setTimeout(botuBaslat, 5000);
         }
-        setTimeout(botuBaslat, 3000);
       }
     });
   } catch (err) {
+    baslatiliyorMu = false;
     baglantiDurumu = "HATA";
     logEkle("Hata: " + err.message);
     setTimeout(botuBaslat, 5000);
@@ -210,6 +251,7 @@ app.post("/api/mesaj-durdur", (req, res) => {
   if (mesajDongusu) clearInterval(mesajDongusu);
   mesajDurumu = "DURDURULDU";
   kayitliAyarlar.mesajAktif = false;
+  logEkle("Mesaj gönderimi durduruldu.");
   res.json({ ok: true });
 });
 
@@ -224,6 +266,7 @@ app.post("/api/isim-durdur", (req, res) => {
   if (isimDongusu) clearInterval(isimDongusu);
   isimDurumu = "DURDURULDU";
   kayitliAyarlar.isimAktif = false;
+  logEkle("İsim değişimi durduruldu.");
   res.json({ ok: true });
 });
 
@@ -234,13 +277,21 @@ app.post("/api/sil", (req, res) => {
   isimDurumu = "DURDURULDU";
   kayitliAyarlar.mesajAktif = false;
   kayitliAyarlar.isimAktif = false;
-  try { sock?.end(undefined); } catch (e) {}
+  baslatiliyorMu = false;
+  if (sock) {
+    try {
+      sock.ev.removeAllListeners();
+      sock.end(undefined);
+    } catch (e) {}
+    sock = null;
+  }
   klasorTemizle();
   pairingCodeStr = "";
   qrResimUrl = "";
   mesajSayaci = 0;
   isimSayaci = 0;
-  setTimeout(botuBaslat, 1500);
+  logEkle("Oturum sıfırlandı...");
+  setTimeout(botuBaslat, 2000);
   res.json({ ok: true });
 });
 
@@ -275,7 +326,7 @@ const htmlSayfa = `<!DOCTYPE html>
     .code-box { display: none; margin-top: 8px; padding: 10px; text-align: center; border: 1px dashed #00f5d4; color: #00f5d4; font-size: 18px; font-weight: bold; }
     .grup-list { display: none; max-height: 180px; overflow-y: auto; margin-top: 8px; }
     .grup-item { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid #1e293b; }
-    .console { background: #04070f; border: 1px solid #1e293b; border-radius: 8px; padding: 8px; font-family: monospace; font-size: 11px; color: #38bdf8; max-height: 100px; overflow-y: auto; }
+    .console { background: #04070f; border: 1px solid #1e293b; border-radius: 8px; padding: 8px; font-family: monospace; font-size: 11px; color: #38bdf8; max-height: 120px; overflow-y: auto; }
   </style>
 </head>
 <body>
